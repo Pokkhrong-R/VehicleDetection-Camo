@@ -189,10 +189,12 @@ phase_b:
   sam_qc_samples: 16
   sam_qc_cols: 4
   sam_qc_tile_size: 480
-  train_epochs: 60
+  train_epochs: 50
   train_imgsz: 1024
+  train_optimizer: SGD
   train_lr0: 0.0025
   train_warmup_epochs: 3
+  train_cos_lr: true
 
 # Phase B: Foliage Occlusion Augmentation (applied to train split ONLY — never val / test_v2_locked)
 # Stratified military + civilian probabilities prevent shortcut learning ("foliage = military").
