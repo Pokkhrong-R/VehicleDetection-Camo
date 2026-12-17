@@ -7,7 +7,11 @@
 /vid/
 /.camo_work/
 /phase_a_qc/
+/phase_b_qc/
 /v2_snapshot/
+/docs/handoff/
+/docs/notes/
+/docs/tickets/
 *.pt
 *.pth
 *.onnx
