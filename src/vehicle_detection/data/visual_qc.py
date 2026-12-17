@@ -215,11 +215,12 @@ def create_raw_dataset_contact_sheet(
     cols: int = 4,
     tile_size: int = 480,
     seed: int = 42,
+    header_prefix: str = "Phase A Visual QC",
 ) -> Path:
-    """Sample `num_samples` random images from a raw OBB/HBB dataset and save a contact-sheet JPG."""
+    """Sample `num_samples` random images from a raw/converted OBB/HBB dataset and save a contact-sheet JPG."""
     pairs = discover_image_label_pairs(dataset_dir, include_unlabeled=True)
     if not pairs:
-        raise FileNotFoundError(f"No images found under raw dataset directory: {dataset_dir}")
+        raise FileNotFoundError(f"No images found under dataset directory: {dataset_dir}")
 
     id_to_name = _load_yolo_names(dataset_dir)
     rng = random.Random(seed)
@@ -232,7 +233,7 @@ def create_raw_dataset_contact_sheet(
     grid = np.full((grid_h, grid_w, 3), 18, dtype=np.uint8)
 
     header_text = (
-        f"Phase A Visual QC | {dataset_name} | showing {len(chosen)}/{len(pairs)} images "
+        f"{header_prefix} | {dataset_name} | showing {len(chosen)}/{len(pairs)} images "
         f"(seed={seed}, classes={len(id_to_name)})"
     )
     cv2.putText(

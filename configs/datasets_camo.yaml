@@ -10,6 +10,8 @@ workspace:
   converted_root: /content/camo_work/converted_obb
   processed_root: /content/camo_work/processed_obb_camo
   phase_a_qc_root: /content/camo_work/phase_a_qc
+  phase_b_qc_root: /content/camo_work/phase_b_qc
+  pre_sam_staged_root: /content/camo_work/pre_sam_staged
   v2_snapshot_root: /content/camo_work/v2_snapshot
   runs_root: /content/camo_work/runs
   crops_root: /content/camo_work/classifier_crops
@@ -34,6 +36,7 @@ storage:
   private: true
   archive_name: processed_obb_camo.tar
   phase_a_qc_prefix: phase_a_qc
+  phase_b_qc_prefix: phase_b_qc
   hbb2obb_checkpoint_prefix: hbb2obb_checkpoints
   obb_run_name: coarse_6cls_camo_v1
   sync_every_epochs: 10
@@ -122,11 +125,11 @@ sources:
     provider: ultralytics
     ul_uri: ul://bartosz-krolik/datasets/imav-yolo-obb-153
     expected_format: obb
-    mapping_profile: military_generic
+    mapping_profile: imav_yolo_obb_153
     max_images: null
 
   - name: uav_obb_urban_vehicle
-    enabled: true
+    enabled: false  # Rejected in Phase A QC: repetitive single urban civilian intersection (875/1375 intra-dups)
     group: D
     provider: kaggle
     kaggle_slug: jocelyndumlao/uav-obb-urban-vehicle-detection-dataset
@@ -135,7 +138,7 @@ sources:
     max_images: null
 
   - name: zdania_obb
-    enabled: true
+    enabled: false  # Rejected in Phase A QC: 35 satellite farm/building images, zero military vehicles
     group: D
     provider: ultralytics
     ul_uri: ul://badger-34/datasets/zdania
@@ -144,7 +147,7 @@ sources:
     max_images: null
 
   - name: amad5_aerial_military
-    enabled: true
+    enabled: false  # Rejected in Phase A QC: >80% ground-level/stock photos + 119 test_v2_locked overlaps
     group: D
     provider: kaggle
     kaggle_slug: rupankarmajumdar/amad-5-aerial-military-asset-detection-dataset
@@ -158,8 +161,9 @@ sources:
     provider: ultralytics
     ul_uri: ul://oleksandr-halchenko/datasets/military-vehiclev1iyolov11
     expected_format: hbb
-    mapping_profile: military_generic
-    max_images: null
+    mapping_profile: military_vehicle_v1i
+    max_images: 2000
+    pre_sam_phash_dedup: true
 
 # Phase B: Auto HBB-to-OBB conversion settings (rfonod/hbb2obb, SAM-based)
 # Checkpoints sync to Private HF Dataset (hbb2obb_checkpoints/), never Google Drive.
@@ -175,16 +179,40 @@ hbb2obb:
   chunk_size: 500
   checkpoint_dir: /content/camo_work/hbb2obb_checkpoints
 
-# Phase B: Foliage Occlusion Augmentation scaffold (applied to train split ONLY)
+# Phase B: Approved sources, pre-SAM dedup/cap, SAM QC, and fine-tuning hyperparameters
+phase_b:
+  approved_sources:
+    - imav_yolo_obb_153
+    - military_vehicle_v1i
+  pre_sam_phash_max_distance: 4
+  pre_sam_seed: 42
+  sam_qc_samples: 16
+  sam_qc_cols: 4
+  sam_qc_tile_size: 480
+  train_epochs: 60
+  train_imgsz: 1024
+  train_lr0: 0.0025
+  train_warmup_epochs: 3
+
+# Phase B: Foliage Occlusion Augmentation (applied to train split ONLY — never val / test_v2_locked)
+# Stratified military + civilian probabilities prevent shortcut learning ("foliage = military").
 foliage_occlusion:
-  enabled: false                      # Enable in Phase B after Phase A QC approval
-  target_classes:
+  enabled: true
+  military_classes:
     - armored_vehicle
     - military_utility
     - artillery_missile
-  apply_prob: 0.35
+  military_apply_prob: 0.38           # Target ~35% - 40% of train images containing military vehicles
+  civilian_classes:
+    - civilian_light
+    - civilian_heavy
+  civilian_apply_prob: 0.18           # Target ~15% - 20% of civilian-only train images (anti-shortcut)
   min_occlusion_ratio: 0.15
   max_occlusion_ratio: 0.45
+  max_objects_per_image: 4
+  qc_samples: 16
+  qc_cols: 4
+  qc_tile_size: 480
   seed: 42
 
 # Assembly, Deduplication & Split (locks test_v2_locked = 470 images)

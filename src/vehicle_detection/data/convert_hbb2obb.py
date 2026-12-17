@@ -4,20 +4,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import shutil
 import subprocess
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 import yaml
 
+from vehicle_detection.data.assemble_obb_dataset import compute_phash_bits
+from vehicle_detection.data.inspect_datasets import _infer_split_name, discover_image_label_pairs
 from vehicle_detection.data.map_datasets import polygon_norm_to_obb_norm
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+_POPCOUNT_LUT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
 
 
 @dataclass
@@ -42,6 +46,65 @@ class HBB2OBBFilterStats:
             + self.axis_fallback_dropped
             + self.invalid_lines_dropped
         )
+
+    @property
+    def total_input_boxes(self) -> int:
+        return self.boxes_kept + self.total_dropped_boxes
+
+    @property
+    def box_drop_rate_pct(self) -> float:
+        denom = self.total_input_boxes
+        return round(100.0 * self.total_dropped_boxes / denom, 2) if denom > 0 else 0.0
+
+    @property
+    def image_mask_rate_pct(self) -> float:
+        denom = self.files_processed
+        return round(100.0 * self.images_masked_missing_label / denom, 2) if denom > 0 else 0.0
+
+    @property
+    def image_drop_rate_pct(self) -> float:
+        denom = self.files_processed
+        return round(100.0 * self.images_dropped_missing_label / denom, 2) if denom > 0 else 0.0
+
+    def to_report_dict(self, source_name: str = "") -> Dict[str, Any]:
+        denom_boxes = self.total_input_boxes
+        denom_imgs = self.files_processed
+        return {
+            "source_name": source_name,
+            "files_processed": self.files_processed,
+            "files_resumed": self.files_resumed,
+            "total_files": self.files_processed + self.files_resumed,
+            "boxes_kept": self.boxes_kept,
+            "polygon_boxes_converted": self.polygon_boxes_converted,
+            "total_dropped_boxes": self.total_dropped_boxes,
+            "total_input_boxes": denom_boxes,
+            "small_boxes_dropped": self.small_boxes_dropped,
+            "area_ratio_dropped": self.area_ratio_dropped,
+            "axis_fallback_dropped": self.axis_fallback_dropped,
+            "invalid_lines_dropped": self.invalid_lines_dropped,
+            "box_drop_rate_pct": self.box_drop_rate_pct,
+            "small_box_drop_rate_pct": (
+                round(100.0 * self.small_boxes_dropped / denom_boxes, 2) if denom_boxes > 0 else 0.0
+            ),
+            "area_ratio_drop_rate_pct": (
+                round(100.0 * self.area_ratio_dropped / denom_boxes, 2) if denom_boxes > 0 else 0.0
+            ),
+            "axis_fallback_drop_rate_pct": (
+                round(100.0 * self.axis_fallback_dropped / denom_boxes, 2)
+                if denom_boxes > 0
+                else 0.0
+            ),
+            "images_masked_missing_label": self.images_masked_missing_label,
+            "images_dropped_missing_label": self.images_dropped_missing_label,
+            "images_warned_missing_label": self.images_warned_missing_label,
+            "image_mask_rate_pct": self.image_mask_rate_pct,
+            "image_drop_rate_pct": self.image_drop_rate_pct,
+            "image_warn_rate_pct": (
+                round(100.0 * self.images_warned_missing_label / denom_imgs, 2)
+                if denom_imgs > 0
+                else 0.0
+            ),
+        }
 
 
 def _hbb_to_corners_norm(cx: float, cy: float, w: float, h: float) -> np.ndarray:
@@ -356,6 +419,146 @@ def _ensure_image_symlink(src_img: Path, dst_img: Path) -> None:
         shutil.copy2(src_img, dst_img)
 
 
+def prepare_deduped_hbb_subset(
+    raw_dataset_dir: Path,
+    staged_dir: Path,
+    *,
+    max_images: Optional[int] = None,
+    phash_max_distance: int = 4,
+    seed: int = 42,
+    include_unlabeled: bool = False,
+    force_rebuild: bool = False,
+) -> Dict[str, Any]:
+    """Deduplicate an HBB dataset via intra-dataset pHash and optionally cap to `max_images` BEFORE SAM.
+
+    Stages selected image/label pairs into a clean YOLO directory (`images/<split>/`,
+    `labels/<split>/`, plus `data.yaml`/`classes.txt`) using symlinks (copy fallback on Windows).
+    Writes `prep_manifest.json` so resumed Colab/Kaggle runs reuse the exact same subset.
+    """
+    raw_dataset_dir = Path(raw_dataset_dir)
+    staged_dir = Path(staged_dir)
+    manifest_path = staged_dir / "prep_manifest.json"
+
+    if not force_rebuild and manifest_path.is_file():
+        try:
+            existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if (
+                existing.get("max_images") == max_images
+                and existing.get("phash_max_distance") == phash_max_distance
+                and existing.get("seed") == seed
+                and int(existing.get("selected_images", 0)) > 0
+            ):
+                staged_pairs = discover_image_label_pairs(staged_dir, include_unlabeled=include_unlabeled)
+                if len(staged_pairs) == int(existing["selected_images"]):
+                    print(
+                        f"[PRE-SAM SKIP] Reusing staged subset at {staged_dir} "
+                        f"({existing['selected_images']} images, seed={seed})"
+                    )
+                    return existing
+        except (ValueError, OSError, KeyError):
+            pass
+
+    pairs = discover_image_label_pairs(raw_dataset_dir, include_unlabeled=include_unlabeled)
+    if not pairs:
+        raise FileNotFoundError(f"No labeled images found under raw HBB dataset: {raw_dataset_dir}")
+
+    # Vectorized greedy intra-dataset 64-bit pHash deduplication (preallocated matrix, zero reallocs)
+    unique_pairs: List[Tuple[Path, Optional[Path]]] = []
+    accepted_mat = np.empty((len(pairs), 8), dtype=np.uint8)
+    n_accepted = 0
+    unreadable = 0
+    dups_removed = 0
+
+    for img_path, lbl_path in pairs:
+        img = cv2.imread(str(img_path))
+        if img is None:
+            unreadable += 1
+            continue
+        packed = np.packbits(compute_phash_bits(img).astype(np.uint8))
+        is_dup = False
+        if n_accepted > 0:
+            dists = _POPCOUNT_LUT[np.bitwise_xor(accepted_mat[:n_accepted], packed[None, :])].sum(axis=1)
+            if int(dists.min()) <= phash_max_distance:
+                is_dup = True
+
+        if is_dup:
+            dups_removed += 1
+        else:
+            unique_pairs.append((img_path, lbl_path))
+            accepted_mat[n_accepted] = packed
+            n_accepted += 1
+
+    # Seeded deterministic cap AFTER dedup
+    if max_images is not None and max_images > 0 and len(unique_pairs) > max_images:
+        rng = random.Random(seed)
+        chosen_indices = sorted(rng.sample(range(len(unique_pairs)), k=max_images))
+        selected_pairs = [unique_pairs[i] for i in chosen_indices]
+    else:
+        selected_pairs = list(unique_pairs)
+
+    if staged_dir.exists():
+        shutil.rmtree(staged_dir)
+    staged_dir.mkdir(parents=True, exist_ok=True)
+
+    # Copy dataset metadata (data.yaml / *.yml / classes.txt)
+    for meta_name in ("data.yaml", "dataset.yaml", "classes.txt"):
+        matches = sorted(raw_dataset_dir.rglob(meta_name))
+        if matches:
+            shutil.copy2(matches[0], staged_dir / meta_name)
+    for yml in sorted(raw_dataset_dir.glob("*.y*ml")):
+        if yml.is_file() and not (staged_dir / yml.name).exists():
+            shutil.copy2(yml, staged_dir / yml.name)
+
+    selected_rels: List[str] = []
+    split_counts: Dict[str, int] = {}
+    for img_path, lbl_path in selected_pairs:
+        split_name = _infer_split_name(img_path, raw_dataset_dir)
+        out_img_dir = staged_dir / "images" / split_name
+        out_lbl_dir = staged_dir / "labels" / split_name
+        out_img_dir.mkdir(parents=True, exist_ok=True)
+        out_lbl_dir.mkdir(parents=True, exist_ok=True)
+
+        dst_img = out_img_dir / img_path.name
+        if dst_img.exists() or dst_img.is_symlink():
+            # Rare stem collision across nested dirs -> disambiguate deterministically
+            stem = f"{img_path.parent.name}_{img_path.stem}"
+            dst_img = out_img_dir / f"{stem}{img_path.suffix}"
+            dst_lbl = out_lbl_dir / f"{stem}.txt"
+        else:
+            dst_lbl = out_lbl_dir / f"{img_path.stem}.txt"
+
+        _ensure_image_symlink(img_path, dst_img)
+        if lbl_path is not None and lbl_path.is_file():
+            shutil.copy2(lbl_path, dst_lbl)
+        else:
+            dst_lbl.write_text("", encoding="utf-8")
+
+        split_counts[split_name] = split_counts.get(split_name, 0) + 1
+        selected_rels.append(img_path.relative_to(raw_dataset_dir).as_posix())
+
+    summary: Dict[str, Any] = {
+        "source_dir": str(raw_dataset_dir),
+        "staged_dir": str(staged_dir),
+        "total_images": len(pairs),
+        "unreadable_images": unreadable,
+        "intra_duplicates_removed": dups_removed,
+        "unique_images": len(unique_pairs),
+        "selected_images": len(selected_pairs),
+        "max_images": max_images,
+        "phash_max_distance": phash_max_distance,
+        "seed": seed,
+        "split_counts": split_counts,
+        "selected_rel_paths": selected_rels,
+    }
+    manifest_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(
+        f"[PRE-SAM PREP] {raw_dataset_dir.name}: total={len(pairs)} -> "
+        f"unique={len(unique_pairs)} (removed {dups_removed} intra-dups, dist<={phash_max_distance}) -> "
+        f"selected={len(selected_pairs)} (cap={max_images}, seed={seed}) -> {staged_dir}"
+    )
+    return summary
+
+
 def _restore_checkpoints(checkpoint_src_dir: Optional[Path], converted_dataset_dir: Path) -> int:
     """Restore saved chunk .tar archives from persistent checkpoint storage into converted_dataset_dir."""
     if checkpoint_src_dir is None or not checkpoint_src_dir.exists():
@@ -418,6 +621,7 @@ def run_hbb2obb_on_dataset(
     chunk_size: int = 500,
     checkpoint_dir: Optional[Path] = None,
     on_chunk_saved: Optional[Callable[[Path], None]] = None,
+    report_json: Optional[Path] = None,
 ) -> HBB2OBBFilterStats:
     """Invoke rfonod/hbb2obb in resumable chunks on 5-col HBB lines, converting polygons directly."""
     if shutil.which("hbb2obb") is None:
@@ -614,17 +818,40 @@ def run_hbb2obb_on_dataset(
     print(
         f"[HBB2OBB DONE] {source_name}: files={total.files_processed} (resumed={total.files_resumed}) "
         f"| kept={total.boxes_kept} (poly_converted={total.polygon_boxes_converted}) "
-        f"| dropped_small(<{min_side_px}px)={total.small_boxes_dropped} "
-        f"| dropped_area={total.area_ratio_dropped} | dropped_exact_hbb_fallback={total.axis_fallback_dropped} "
+        f"| drop_rate={total.box_drop_rate_pct}% "
+        f"(small<{min_side_px}px={total.small_boxes_dropped}, area={total.area_ratio_dropped}, "
+        f"exact_hbb_fallback={total.axis_fallback_dropped}) "
         f"| missing_lbl_action={on_dropped_boxes} "
-        f"(warned={total.images_warned_missing_label}, masked={total.images_masked_missing_label}, "
-        f"dropped_imgs={total.images_dropped_missing_label})"
+        f"(mask_rate={total.image_mask_rate_pct}%, warned={total.images_warned_missing_label}, "
+        f"masked={total.images_masked_missing_label}, dropped_imgs={total.images_dropped_missing_label})"
     )
     if total.images_warned_missing_label > 0:
         print(
             f"  [WARN] {total.images_warned_missing_label} image(s) in '{source_name}' had "
             f">= {warn_dropped_per_image} dropped boxes (handled via '{on_dropped_boxes}')."
         )
+    if report_json is not None:
+        report_payload = total.to_report_dict(source_name=source_name)
+        # Count on-disk converted images & boxes as well (remains accurate even on full resume)
+        on_disk_pairs = discover_image_label_pairs(converted_dataset_dir, include_unlabeled=False)
+        on_disk_boxes = 0
+        for _, lbl_p in on_disk_pairs:
+            if lbl_p is not None and lbl_p.is_file():
+                on_disk_boxes += sum(
+                    1
+                    for ln in lbl_p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    if ln.strip()
+                )
+        report_payload["converted_images_on_disk"] = len(on_disk_pairs)
+        report_payload["converted_boxes_on_disk"] = on_disk_boxes
+        report_payload["sam_model"] = sam_model
+        report_payload["min_side_px"] = min_side_px
+        report_payload["min_area_ratio"] = min_area_ratio
+        report_payload["max_area_ratio"] = max_area_ratio
+        report_payload["on_dropped_boxes"] = on_dropped_boxes
+        report_json.parent.mkdir(parents=True, exist_ok=True)
+        report_json.write_text(json.dumps(report_payload, indent=2), encoding="utf-8")
+        print(f"[SAVED] SAM QC report -> {report_json}")
     return total
 
 

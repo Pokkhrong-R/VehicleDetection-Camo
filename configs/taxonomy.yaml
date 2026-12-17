@@ -184,6 +184,24 @@ dataset_mappings:
     cement mixer: {coarse: heavy_construction, fine: heavy_construction}
     ground grader: {coarse: heavy_construction, fine: heavy_construction}
 
+  # Phase B Camo-approved: ul://bartosz-krolik/datasets/imav-yolo-obb-153 (UAV forest/field OBB)
+  # CCF (forestry fire truck) is mapped to civilian_heavy as an in-domain wooded hard-negative
+  # rather than null so no visible vehicle is left unlabeled.
+  imav_yolo_obb_153:
+    vbl: {coarse: armored_vehicle, fine: apc_wheeled}
+    vt4: {coarse: military_utility, fine: ltv_humvee}
+    vltt: {coarse: military_utility, fine: ltv_humvee}
+    gbc180: {coarse: military_utility, fine: military_truck}
+    ccf: {coarse: civilian_heavy, fine: truck_cargo}
+
+  # Phase B Camo-approved: ul://oleksandr-halchenko/datasets/military-vehiclev1iyolov11
+  # Single battlefield drone class (predominantly tanks/APCs/IFVs near treelines), capped at 2,000
+  # images after intra-dataset pHash dedup before SAM HBB->OBB conversion.
+  military_vehicle_v1i:
+    military-vehicle: {coarse: armored_vehicle, fine: null}
+    military_vehicle: {coarse: armored_vehicle, fine: null}
+    military vehicle: {coarse: armored_vehicle, fine: null}
+
   military_generic:
     humvee: {coarse: military_utility, fine: ltv_humvee}
     ltv: {coarse: military_utility, fine: ltv_humvee}
