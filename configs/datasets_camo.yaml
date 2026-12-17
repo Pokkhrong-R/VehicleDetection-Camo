@@ -1,0 +1,204 @@
+# VehicleDetection-Camo — Multi-Source Data & Private HF Hub Configuration
+# 100% Private Hugging Face Hub storage — NO Google Drive mounting or storage.
+# Base dataset starts strictly from clean v2 (excludes xView and KIIT-MiTA) and locks
+# test_v2_locked (470 images) as the immutable regression benchmark.
+
+workspace:
+  # Default paths for Colab; camo_workbench.ipynb auto-detects Colab (/content/camo_work)
+  # vs Kaggle (/tmp/work) and passes explicit CLI overrides.
+  raw_root: /content/camo_work/raw
+  converted_root: /content/camo_work/converted_obb
+  processed_root: /content/camo_work/processed_obb_camo
+  phase_a_qc_root: /content/camo_work/phase_a_qc
+  v2_snapshot_root: /content/camo_work/v2_snapshot
+  runs_root: /content/camo_work/runs
+  crops_root: /content/camo_work/classifier_crops
+
+# Read-Only Sources (NEVER upload or overwrite these repositories!)
+read_only_sources:
+  v2_dataset_repo: Pokzy/vehicle-detection-obb-processed
+  v2_archive_name: processed_obb.tar
+  expected_v2_test_images: 470
+  v2_military_prefixes:
+    - mv_detection_fecl
+    - mil_det
+  base_model_repo: Pokzy/vehicle-detection-phase3-weights
+  base_weights_file: obb/coarse_6cls_v2_mil/best.pt
+  base_weights_fallback_file: coarse_6cls_v2_mil/weights/best.pt
+
+# Write Targets (Private Hugging Face Hub ONLY)
+storage:
+  provider: huggingface
+  dataset_repo_id: Pokzy/vehicle-detection-camo-data
+  model_repo_id: Pokzy/vehicle-detection-camo-models
+  private: true
+  archive_name: processed_obb_camo.tar
+  phase_a_qc_prefix: phase_a_qc
+  hbb2obb_checkpoint_prefix: hbb2obb_checkpoints
+  obb_run_name: coarse_6cls_camo_v1
+  sync_every_epochs: 10
+  token_env: HF_TOKEN
+
+# Phase A (CPU-Only) Discovery, Inspection, Contact Sheet & pHash Overlap Settings
+phase_a:
+  candidate_sources:
+    - imav_yolo_obb_153
+    - uav_obb_urban_vehicle
+    - zdania_obb
+    - amad5_aerial_military
+    - military_vehicle_v1i
+  contact_sheet_samples: 16
+  contact_sheet_cols: 4
+  contact_sheet_tile_size: 480
+  phash_max_distance: 4
+  seed: 42
+
+sources:
+  # =========================================================================
+  # Clean v2 Base Sources (Group A + Group B — NO xView, NO KIIT-MiTA)
+  # Note: In Phase A, v2 images/labels and test_v2_locked (470) are read
+  # directly from read_only_sources.v2_dataset_repo (processed_obb.tar).
+  # =========================================================================
+  - name: vedai_512
+    enabled: true
+    group: A
+    provider: vedai_url
+    mapping_profile: vedai
+    max_images: null
+    urls:
+      annotations: https://downloads.greyc.fr/vedai/Annotations512.tar
+      images_parts:
+        - https://downloads.greyc.fr/vedai/Vehicules512.tar.001
+        - https://downloads.greyc.fr/vedai/Vehicules512.tar.002
+
+  - name: fair1m
+    enabled: true
+    group: A
+    provider: huggingface
+    repo_id: blanchon/FAIR1M
+    fallback_kaggle_slug: huseyincavus/fair1m-dataset
+    mapping_profile: fair1m
+    max_images: 4000
+
+  - name: aerial_vehicle_obb
+    enabled: true
+    group: A
+    provider: kaggle
+    kaggle_slug: redzapdos123/aerial-vehicle-obb-dataset
+    mapping_profile: aerial_vehicle_obb
+    max_images: 3000
+
+  - name: mv_detection_fecl
+    enabled: true
+    group: B
+    provider: roboflow
+    workspace: mvddetection
+    project: mv_detection-fecl
+    version: latest
+    export_format: yolov8
+    mapping_profile: mv_detection_fecl
+    max_images: null
+
+  - name: mil_det
+    enabled: true
+    group: B
+    provider: roboflow
+    workspace: uavmildec
+    project: mil-det
+    version: latest
+    export_format: yolov8
+    mapping_profile: mil_det
+    max_images: null
+
+  # =========================================================================
+  # Group D: Phase A Camo Candidate Sources (5 New Datasets to Inspect & QC)
+  # Skipped: aerial-vehicle-obb (already present in v2 base above)
+  # Deferred: ul://vahagn-vardanyan/datasets/military-vehiclev1iyolov11
+  #           (export slug collides with oleksandr-halchenko/datasets/military-vehiclev1iyolov11)
+  # =========================================================================
+  - name: imav_yolo_obb_153
+    enabled: true
+    group: D
+    provider: ultralytics
+    ul_uri: ul://bartosz-krolik/datasets/imav-yolo-obb-153
+    expected_format: obb
+    mapping_profile: military_generic
+    max_images: null
+
+  - name: uav_obb_urban_vehicle
+    enabled: true
+    group: D
+    provider: kaggle
+    kaggle_slug: jocelyndumlao/uav-obb-urban-vehicle-detection-dataset
+    expected_format: obb
+    mapping_profile: aerial_vehicle_obb
+    max_images: null
+
+  - name: zdania_obb
+    enabled: true
+    group: D
+    provider: ultralytics
+    ul_uri: ul://badger-34/datasets/zdania
+    expected_format: obb
+    mapping_profile: military_generic
+    max_images: null
+
+  - name: amad5_aerial_military
+    enabled: true
+    group: D
+    provider: kaggle
+    kaggle_slug: rupankarmajumdar/amad-5-aerial-military-asset-detection-dataset
+    expected_format: hbb
+    mapping_profile: military_generic
+    max_images: null
+
+  - name: military_vehicle_v1i
+    enabled: true
+    group: D
+    provider: ultralytics
+    ul_uri: ul://oleksandr-halchenko/datasets/military-vehiclev1iyolov11
+    expected_format: hbb
+    mapping_profile: military_generic
+    max_images: null
+
+# Phase B: Auto HBB-to-OBB conversion settings (rfonod/hbb2obb, SAM-based)
+# Checkpoints sync to Private HF Dataset (hbb2obb_checkpoints/), never Google Drive.
+hbb2obb:
+  sam_model: sam2.1_b                 # T4/T4x2: sam2.1_b | L4/A100: sam2.1_l
+  device: cuda
+  min_side_px: 20.0
+  min_area_ratio: 0.15
+  max_area_ratio: 1.35
+  reject_axis_aligned_fallback: true
+  on_dropped_boxes: mask_objects
+  warn_dropped_per_image: 2
+  chunk_size: 500
+  checkpoint_dir: /content/camo_work/hbb2obb_checkpoints
+
+# Phase B: Foliage Occlusion Augmentation scaffold (applied to train split ONLY)
+foliage_occlusion:
+  enabled: false                      # Enable in Phase B after Phase A QC approval
+  target_classes:
+    - armored_vehicle
+    - military_utility
+    - artillery_missile
+  apply_prob: 0.35
+  min_occlusion_ratio: 0.15
+  max_occlusion_ratio: 0.45
+  seed: 42
+
+# Assembly, Deduplication & Split (locks test_v2_locked = 470 images)
+assembly:
+  train_ratio: 0.80
+  val_ratio: 0.15
+  test_ratio: 0.05
+  seed: 42
+  phash_max_distance: 4
+  keep_empty_images: false
+  imbalance_warn_ratio: 0.05
+
+# Visual QC (Phase B post-assembly contact sheet)
+visual_qc:
+  num_samples: 24
+  cols: 4
+  tile_size: 480

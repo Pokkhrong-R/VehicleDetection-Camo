@@ -1,0 +1,19 @@
+# Custom BoT-SORT configuration tuned for moving drone cameras (RGB-only)
+# Uses Visual Camera Motion Compensation (sparseOptFlow) to prevent ID switches during yaw/pitch/pan.
+
+tracker_type: botsort
+track_high_thresh: 0.35
+track_low_thresh: 0.10
+new_track_thresh: 0.40
+track_buffer: 60          # Keep lost tracks alive ~2 sec at 30fps (bridges/tree occlusion)
+match_thresh: 0.80
+fuse_score: true
+
+# Camera Motion Compensation (CMC)
+gmc_method: sparseOptFlow
+
+# Appearance Re-ID disabled by default for high-altitude small convoys
+# (identical green vehicles at <32px confuse Re-ID; rely on CMC + motion IoU instead)
+proximity_thresh: 0.5
+appearance_thresh: 0.25
+with_reid: false

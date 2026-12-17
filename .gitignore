@@ -1,0 +1,29 @@
+# Datasets & large artifacts (never commit to Git)
+/raw/
+/data/
+/datasets/
+/runs/
+/VehicleDetection_Runs/
+/vid/
+/.camo_work/
+/phase_a_qc/
+/v2_snapshot/
+*.pt
+*.pth
+*.onnx
+*.engine
+*.tar
+*.tar.*
+*.zip
+*.mp4
+*.avi
+
+# Python & IDE
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+.DS_Store
+.ipynb_checkpoints/

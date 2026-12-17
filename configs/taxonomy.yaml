@@ -1,0 +1,213 @@
+# 2-Level Vehicle Species Taxonomy for Drone-View Detection & Tracking
+# Level 1 (Coarse - 6 Balanced Classes): Used by YOLO11-OBB detector
+#   - Merges wheeled + tracked armor into `armored_vehicle` to eliminate AFV/APC/IFV label noise
+#   - Isolates `heavy_construction` as an explicit Hard-Negative class against tanks/armor
+# Level 2 (Fine-grained - 16 Species): Used by Track-Level ConvNeXt-Tiny + Temporal Voting
+
+coarse_classes:
+  0:
+    name: civilian_light
+    color_bgr: [255, 191, 0]       # Deep Sky Blue
+    fine_species:
+      - sedan
+      - suv_van
+      - pickup
+  1:
+    name: civilian_heavy
+    color_bgr: [0, 165, 255]       # Orange
+    fine_species:
+      - truck_cargo
+      - bus
+  2:
+    name: military_utility
+    color_bgr: [0, 200, 100]       # Olive / Green
+    fine_species:
+      - ltv_humvee
+      - military_truck
+      - fuel_logistics
+  3:
+    name: armored_vehicle
+    color_bgr: [50, 50, 255]       # Red
+    fine_species:
+      - mbt_tank
+      - ifv_apc_tracked
+      - apc_wheeled
+      - ifv_wheeled
+      - mrap
+  4:
+    name: artillery_missile
+    color_bgr: [220, 40, 220]      # Magenta
+    fine_species:
+      - sph_artillery
+      - mlrs_sam
+  5:
+    name: heavy_construction
+    color_bgr: [0, 215, 255]       # Gold / Yellow (Hard-Negative buffer vs tanks)
+    fine_species:
+      - heavy_construction
+
+# Public Dataset Label Mapping -> Coarse & Fine-grained Taxonomy
+# Keys are lowercase source labels; values specify coarse_name and optional fine_species.
+# Omitted labels (e.g. trench, soldier, tent, pontoon-ferry, airplane, ship) are dropped.
+dataset_mappings:
+  fair1m:
+    small car: {coarse: civilian_light, fine: sedan}
+    van: {coarse: civilian_light, fine: suv_van}
+    bus: {coarse: civilian_heavy, fine: bus}
+    cargo truck: {coarse: civilian_heavy, fine: truck_cargo}
+    dump truck: {coarse: civilian_heavy, fine: truck_cargo}
+    trailer: {coarse: civilian_heavy, fine: truck_cargo}
+    truck tractor: {coarse: civilian_heavy, fine: truck_cargo}
+    truck-tractor: {coarse: civilian_heavy, fine: truck_cargo}
+    truck_tractor: {coarse: civilian_heavy, fine: truck_cargo}
+    tractor: {coarse: heavy_construction, fine: heavy_construction}
+    excavator: {coarse: heavy_construction, fine: heavy_construction}
+    engineering vehicle: {coarse: heavy_construction, fine: heavy_construction}
+    other-vehicle: {coarse: civilian_light, fine: null}
+
+  dota:
+    small-vehicle: {coarse: civilian_light, fine: null}
+    large-vehicle: {coarse: civilian_heavy, fine: truck_cargo}
+
+  vedai:
+    car: {coarse: civilian_light, fine: sedan}
+    pickup: {coarse: civilian_light, fine: pickup}
+    camping car: {coarse: civilian_light, fine: suv_van}
+    van: {coarse: civilian_light, fine: suv_van}
+    truck: {coarse: civilian_heavy, fine: truck_cargo}
+    bus: {coarse: civilian_heavy, fine: bus}
+    tractor: {coarse: heavy_construction, fine: heavy_construction}
+    other: {coarse: civilian_light, fine: null}
+
+  aerial_vehicle_obb:
+    car: {coarse: civilian_light, fine: sedan}
+    small-vehicle: {coarse: civilian_light, fine: sedan}
+    small vehicle: {coarse: civilian_light, fine: sedan}
+    van: {coarse: civilian_light, fine: suv_van}
+    pickup: {coarse: civilian_light, fine: pickup}
+    truck: {coarse: civilian_heavy, fine: truck_cargo}
+    large-vehicle: {coarse: civilian_heavy, fine: truck_cargo}
+    large vehicle: {coarse: civilian_heavy, fine: truck_cargo}
+    bus: {coarse: civilian_heavy, fine: bus}
+    freight_car: {coarse: civilian_heavy, fine: truck_cargo}
+    excavator: {coarse: heavy_construction, fine: heavy_construction}
+    tractor: {coarse: heavy_construction, fine: heavy_construction}
+
+  mv_detection_fecl:
+    tank: {coarse: armored_vehicle, fine: mbt_tank}
+    mbt: {coarse: armored_vehicle, fine: mbt_tank}
+    apc/ifv: {coarse: armored_vehicle, fine: null}
+    apc-ifv: {coarse: armored_vehicle, fine: null}
+    apc: {coarse: armored_vehicle, fine: apc_wheeled}
+    ifv: {coarse: armored_vehicle, fine: ifv_apc_tracked}
+    armored car: {coarse: armored_vehicle, fine: mrap}
+    armored-car: {coarse: armored_vehicle, fine: mrap}
+    armored_car: {coarse: armored_vehicle, fine: mrap}
+    spg/arty: {coarse: artillery_missile, fine: sph_artillery}
+    spg-arty: {coarse: artillery_missile, fine: sph_artillery}
+    spg: {coarse: artillery_missile, fine: sph_artillery}
+    arty: {coarse: artillery_missile, fine: sph_artillery}
+    artillery: {coarse: artillery_missile, fine: sph_artillery}
+    mlrs: {coarse: artillery_missile, fine: mlrs_sam}
+    sam: {coarse: artillery_missile, fine: mlrs_sam}
+    transport-truck: {coarse: military_utility, fine: military_truck}
+    transport_truck: {coarse: military_utility, fine: military_truck}
+    transport truck: {coarse: military_utility, fine: military_truck}
+    military-truck: {coarse: military_utility, fine: military_truck}
+    truck: {coarse: military_utility, fine: military_truck}
+    light-vehicle: {coarse: military_utility, fine: ltv_humvee}
+    humvee: {coarse: military_utility, fine: ltv_humvee}
+    engineering-vehicle: {coarse: heavy_construction, fine: heavy_construction}
+    engineeer-vehicle: {coarse: heavy_construction, fine: heavy_construction}
+    civilian car: {coarse: civilian_light, fine: null}
+    technical: {coarse: military_utility, fine: null}
+    signal-ewar: {coarse: military_utility, fine: null}
+    aaa: {coarse: artillery_missile, fine: null}
+
+  mil_det:
+    panzer: {coarse: armored_vehicle, fine: mbt_tank}
+    tank: {coarse: armored_vehicle, fine: mbt_tank}
+    armored-fighting-vehicle: {coarse: armored_vehicle, fine: null}
+    armored fighting vehicle: {coarse: armored_vehicle, fine: null}
+    afv: {coarse: armored_vehicle, fine: null}
+    apc: {coarse: armored_vehicle, fine: apc_wheeled}
+    ifv: {coarse: armored_vehicle, fine: ifv_apc_tracked}
+    artillery: {coarse: artillery_missile, fine: sph_artillery}
+    spg: {coarse: artillery_missile, fine: sph_artillery}
+    mlrs: {coarse: artillery_missile, fine: mlrs_sam}
+    military-truck: {coarse: military_utility, fine: military_truck}
+    military truck: {coarse: military_utility, fine: military_truck}
+    military_truck: {coarse: military_utility, fine: military_truck}
+    light vehicle: {coarse: military_utility, fine: ltv_humvee}
+    light-vehicle: {coarse: military_utility, fine: ltv_humvee}
+    light_vehicle: {coarse: military_utility, fine: ltv_humvee}
+    heavy vehicle: {coarse: armored_vehicle, fine: null}
+    heavy-vehicle: {coarse: armored_vehicle, fine: null}
+    heavy_vehicle: {coarse: armored_vehicle, fine: null}
+    car: {coarse: civilian_light, fine: sedan}
+
+  mvrsd:
+    afv: {coarse: armored_vehicle, fine: null}
+    smv: {coarse: military_utility, fine: ltv_humvee}
+    lmv: {coarse: military_utility, fine: military_truck}
+    mcv: {coarse: heavy_construction, fine: heavy_construction}
+    cv: {coarse: civilian_light, fine: null}
+
+  # Kaggle sudipchakrabarty/kiit-mita (drone-view military objects, HBB -> SAM OBB)
+  # Label spelling follows the published data.yaml ("Artilary" typo included).
+  kiit_mita:
+    artilary: {coarse: artillery_missile, fine: sph_artillery}
+    artillery: {coarse: artillery_missile, fine: sph_artillery}
+    missile: {coarse: artillery_missile, fine: mlrs_sam}
+    radar: {coarse: artillery_missile, fine: mlrs_sam}
+    m. rocket launcher: {coarse: artillery_missile, fine: mlrs_sam}
+    m rocket launcher: {coarse: artillery_missile, fine: mlrs_sam}
+    m_rocket_launcher: {coarse: artillery_missile, fine: mlrs_sam}
+    mlrs: {coarse: artillery_missile, fine: mlrs_sam}
+    tank: {coarse: armored_vehicle, fine: mbt_tank}
+    vehicle: {coarse: military_utility, fine: null}
+
+  # Kaggle ollypowell/xview-yolo-dataset (0.3m overhead tiles, HBB -> SAM OBB)
+  # Only ground construction equipment is mapped; aircraft/ships/buildings are dropped
+  # by the notebook subset selector and again by this mapping (zero air-class leakage).
+  xview:
+    engineering vehicle: {coarse: heavy_construction, fine: heavy_construction}
+    crane truck: {coarse: heavy_construction, fine: heavy_construction}
+    reach stacker: {coarse: heavy_construction, fine: heavy_construction}
+    straddle carrier: {coarse: heavy_construction, fine: heavy_construction}
+    mobile crane: {coarse: heavy_construction, fine: heavy_construction}
+    dump truck: {coarse: heavy_construction, fine: heavy_construction}
+    haul truck: {coarse: heavy_construction, fine: heavy_construction}
+    scraper/tractor: {coarse: heavy_construction, fine: heavy_construction}
+    front loader/bulldozer: {coarse: heavy_construction, fine: heavy_construction}
+    excavator: {coarse: heavy_construction, fine: heavy_construction}
+    cement mixer: {coarse: heavy_construction, fine: heavy_construction}
+    ground grader: {coarse: heavy_construction, fine: heavy_construction}
+
+  military_generic:
+    humvee: {coarse: military_utility, fine: ltv_humvee}
+    ltv: {coarse: military_utility, fine: ltv_humvee}
+    military_truck: {coarse: military_utility, fine: military_truck}
+    military-truck: {coarse: military_utility, fine: military_truck}
+    transport-truck: {coarse: military_utility, fine: military_truck}
+    fuel_truck: {coarse: military_utility, fine: fuel_logistics}
+    apc: {coarse: armored_vehicle, fine: apc_wheeled}
+    btr: {coarse: armored_vehicle, fine: apc_wheeled}
+    stryker: {coarse: armored_vehicle, fine: ifv_wheeled}
+    mrap: {coarse: armored_vehicle, fine: mrap}
+    armored_car: {coarse: armored_vehicle, fine: mrap}
+    tank: {coarse: armored_vehicle, fine: mbt_tank}
+    mbt: {coarse: armored_vehicle, fine: mbt_tank}
+    panzer: {coarse: armored_vehicle, fine: mbt_tank}
+    bmp: {coarse: armored_vehicle, fine: ifv_apc_tracked}
+    ifv: {coarse: armored_vehicle, fine: ifv_apc_tracked}
+    bradley: {coarse: armored_vehicle, fine: ifv_apc_tracked}
+    afv: {coarse: armored_vehicle, fine: null}
+    artillery: {coarse: artillery_missile, fine: sph_artillery}
+    sph: {coarse: artillery_missile, fine: sph_artillery}
+    spg: {coarse: artillery_missile, fine: sph_artillery}
+    mlrs: {coarse: artillery_missile, fine: mlrs_sam}
+    sam: {coarse: artillery_missile, fine: mlrs_sam}
+    radar: {coarse: artillery_missile, fine: mlrs_sam}
+    excavator: {coarse: heavy_construction, fine: heavy_construction}
+    mcv: {coarse: heavy_construction, fine: heavy_construction}

@@ -1,0 +1,48 @@
+# Drone Vehicle & Military Species Tracking Pipeline Configuration
+
+taxonomy_path: configs/taxonomy.yaml
+
+detector:
+  backend: yolo_obb                # yolo_obb | mock
+  weights: VehicleDetection_Runs/obb/coarse_6cls_v2_mil/weights/best.pt  # Default Stage 1 v2 (Hybrid v3.1)
+  mode: realtime                   # realtime | sahi (future offline tiling)
+  imgsz: 1024                      # 1024 for T4/L4 realtime; 1280 for high altitude
+  conf: 0.35
+  iou: 0.45
+  device: auto                     # auto | cpu | cuda:0
+  half: true                       # FP16 on CUDA GPUs
+  tracker_config: configs/botsort_cmc.yaml
+
+classifier:
+  enabled: true
+  backend: timm                    # timm | mock
+  model_name: convnext_tiny
+  weights: VehicleDetection_Runs/classifier/species_convnext_tiny_v3.pt  # Default Stage 2 v3 (8 active species)
+  input_size: 128
+  interval_frames: 5               # Run classifier every N frames per active Track ID
+  min_crop_px: 20                  # Minimum short-side px to attempt fine-grained classification
+  min_sharpness: 15.0              # Laplacian variance threshold to reject motion-blurred crops
+  pad_ratio: 0.15                  # Context padding around rotated OBB crop
+  device: auto
+  half: false                      # CLI default FP32; the Gradio UI forces FP16 on CUDA
+  max_batch_size: 32               # Max crops per classifier forward pass (VRAM guard)
+
+voting:
+  ema_alpha: 0.35                  # Exponential moving average decay for temporal smoothing
+  min_votes: 2                     # Minimum valid observations before locking fine-grained label
+  confidence_threshold: 0.55       # Fallback to coarse label below this threshold
+  restrict_to_coarse: true         # Mask fine-grained logits to match detected coarse group
+
+telemetry:
+  enabled: false                   # Set true when MAVLink / KLV / CSV telemetry is available
+  provider: noop                   # noop | csv (extensible)
+  source_path: null
+
+output:
+  save_video: true
+  save_jsonl: true
+  save_csv: true
+  draw_heading: true
+  draw_trails: true
+  trail_length: 30
+  min_track_frames: 3              # Filter 1-2 frame flicker tracks from CSV summary
