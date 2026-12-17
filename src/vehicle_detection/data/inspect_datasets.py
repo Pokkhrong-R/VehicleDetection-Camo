@@ -64,15 +64,18 @@ def _infer_split_name(path: Path, root: Path) -> str:
     return "all"
 
 
-def discover_dataset_images(dataset_dir: Path) -> List[Path]:
+def discover_dataset_images(dataset_dir: Path, *, filter_vedai_co: bool = True) -> List[Path]:
     """Discover all image files across `{split}/images`, `images/{split}`, nested, or flat layouts."""
     if not dataset_dir.exists():
         return []
     images = sorted(
         p for p in dataset_dir.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS
     )
-    vedai_co = [p for p in images if p.name.endswith("_co.png")]
-    return vedai_co if vedai_co else images
+    if filter_vedai_co:
+        has_vedai_co = any(p.name.endswith("_co.png") for p in images)
+        if has_vedai_co:
+            images = [p for p in images if not p.name.endswith("_ir.png")]
+    return images
 
 
 def _expected_label_path(img_path: Path, dataset_dir: Path) -> Optional[Path]:

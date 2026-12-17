@@ -398,13 +398,16 @@ def test_inspect_from_config_only_sources_and_phase_a_contact_sheets(tmp_path: P
 # ---------------------------------------------------------------------------
 def test_phash_overlap_checks_v2_military_and_full_test_v2_locked(tmp_path: Path):
     v2_root = tmp_path / "v2_processed"
-    # v2 military sources (train + test)
+    # v2 military sources (train + val + test) mixed with VEDAI `*_co.png` files
+    # (regression guard: `*_co.png` must NOT hide non-VEDAI images in merged v2 splits!)
+    _make_textured_image(v2_root / "images" / "train" / "vedai_512_000000_co.png", seed=100)
     _make_textured_image(v2_root / "images" / "train" / "mv_detection_fecl_000001_t1.jpg", seed=101)
+    _make_textured_image(v2_root / "images" / "val" / "vedai_512_000001_co.png", seed=106)
     _make_textured_image(v2_root / "images" / "val" / "mil_det_000002_m1.jpg", seed=102)
     _make_textured_image(v2_root / "images" / "test" / "mil_det_000003_m_test.jpg", seed=103)
     # v2 non-military locked test images (must also be checked for leakage!)
     _make_textured_image(v2_root / "images" / "test" / "aerial_vehicle_obb_000004_uav.jpg", seed=104)
-    _make_textured_image(v2_root / "images" / "test" / "vedai_512_000005_v.png", seed=105)
+    _make_textured_image(v2_root / "images" / "test" / "vedai_512_000005_co.png", seed=105)
 
     # Candidate 1 (`images/{split}` ul:// layout):
     # - 1 recompressed copy of mv_detection_fecl (train)

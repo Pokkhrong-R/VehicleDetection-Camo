@@ -79,7 +79,7 @@ def _collect_v2_references(
         split_dir = v2_processed_root / "images" / split
         if not split_dir.is_dir():
             continue
-        for img_path in discover_dataset_images(split_dir):
+        for img_path in discover_dataset_images(split_dir, filter_vedai_co=False):
             src = _infer_v2_source_prefix(img_path.name)
             is_mil = any(img_path.name.lower().startswith(f"{pref}_") for pref in norm_prefixes)
             is_test = split == "test"
