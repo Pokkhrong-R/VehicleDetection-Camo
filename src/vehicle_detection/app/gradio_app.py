@@ -34,30 +34,67 @@ DEFAULT_DETECTOR_WEIGHTS = (
 EXPERIMENTAL_DETECTOR_WEIGHTS = (
     REPO_ROOT / "VehicleDetection_Runs" / "obb" / "coarse_6cls_v3" / "weights" / "best.pt"
 )
+CAMO_DETECTOR_WEIGHTS = (
+    REPO_ROOT / "VehicleDetection_Runs" / "obb" / "coarse_6cls_camo_v1" / "weights" / "best.pt"
+)
+CAMO_DETECTOR_WEIGHTS_FALLBACK = (
+    REPO_ROOT / ".camo_work" / "weights" / "coarse_6cls_camo_v1_final_best.pt"
+)
 DEFAULT_CLASSIFIER_WEIGHTS = (
     REPO_ROOT / "VehicleDetection_Runs" / "classifier" / "species_convnext_tiny_v3.pt"
 )
 DEFAULT_HF_REPO = "Pokzy/vehicle-detection-phase3-weights"
+CAMO_HF_REPO = "Pokzy/vehicle-detection-camo-models"
 DEFAULT_HF_DETECTOR_FILE = "obb/coarse_6cls_v2_mil/best.pt"
 EXPERIMENTAL_HF_DETECTOR_FILE = "obb/coarse_6cls_v3/best.pt"
+CAMO_HF_DETECTOR_FILE = "obb/coarse_6cls_camo_v1/best.pt"
 DEFAULT_HF_CLASSIFIER_FILE = "classifier/species_convnext_tiny_v3.pt"
 DEFAULT_OUTPUT_ROOT = REPO_ROOT / "runs" / "gradio_ui"
 
 PRESET_HYBRID_DEFAULT = "Hybrid Default (Stage 1 v2 + Stage 2 v3)"
 PRESET_V3_EXPERIMENTAL = "High-Sensitivity / Experimental (Stage 1 v3 + Stage 2 v3)"
-STAGE1_PRESETS: Dict[str, Tuple[Path, str]] = {
-    PRESET_HYBRID_DEFAULT: (DEFAULT_DETECTOR_WEIGHTS, DEFAULT_HF_DETECTOR_FILE),
-    PRESET_V3_EXPERIMENTAL: (EXPERIMENTAL_DETECTOR_WEIGHTS, EXPERIMENTAL_HF_DETECTOR_FILE),
+PRESET_CAMO_V1 = "Camo / Wooded Foliage (Stage 1 camo_v1 + Stage 2 v3)"
+# Maps preset label -> (candidate_local_paths, hf_detector_repo, hf_detector_filename).
+STAGE1_PRESETS: Dict[str, Tuple[Tuple[Path, ...], str, str]] = {
+    PRESET_HYBRID_DEFAULT: (
+        (DEFAULT_DETECTOR_WEIGHTS,),
+        DEFAULT_HF_REPO,
+        DEFAULT_HF_DETECTOR_FILE,
+    ),
+    PRESET_V3_EXPERIMENTAL: (
+        (EXPERIMENTAL_DETECTOR_WEIGHTS,),
+        DEFAULT_HF_REPO,
+        EXPERIMENTAL_HF_DETECTOR_FILE,
+    ),
+    PRESET_CAMO_V1: (
+        (CAMO_DETECTOR_WEIGHTS, CAMO_DETECTOR_WEIGHTS_FALLBACK),
+        CAMO_HF_REPO,
+        CAMO_HF_DETECTOR_FILE,
+    ),
 }
 
 
-def resolve_stage1_preset(preset_name: str) -> Tuple[str, str]:
-    """Return `(local_detector_path, hf_detector_filename)` for a Stage 1 UI preset."""
-    local_path, hf_filename = STAGE1_PRESETS.get(
+def resolve_stage1_preset(preset_name: str) -> Tuple[str, str, str]:
+    """Return `(local_detector_path, hf_detector_repo, hf_detector_filename)` for a Stage 1 preset."""
+    candidate_paths, hf_repo, hf_filename = STAGE1_PRESETS.get(
         preset_name, STAGE1_PRESETS[PRESET_HYBRID_DEFAULT]
     )
-    resolved_local = str(local_path) if local_path.exists() else ""
-    return resolved_local, hf_filename
+    resolved_local = ""
+    for candidate in candidate_paths:
+        if candidate.exists():
+            resolved_local = str(candidate)
+            break
+    return resolved_local, hf_repo, hf_filename
+
+
+def switch_stage1_preset(
+    preset_name: str,
+    manager: Optional["PipelineManager"] = None,
+) -> Tuple[str, str, str]:
+    """Unload any cached GPU pipeline (clearing VRAM) and resolve the newly selected preset."""
+    if manager is not None:
+        manager.clear()
+    return resolve_stage1_preset(preset_name)
 
 
 def _get_torch() -> Any:
@@ -452,9 +489,12 @@ def download_weights_from_hf(
     hf_token: str,
     current_detector_path: str = "",
     current_classifier_path: str = "",
+    classifier_repo_id: Optional[str] = None,
 ) -> Tuple[str, str, str]:
-    """Download Stage 1 & Stage 2 weights from Private HF Hub into local cache.
+    """Download Stage 1 & Stage 2 weights from Private HF Hub into repo-isolated local cache.
 
+    `hf_hub_download` namespaces files per `(repo_id, revision, filename)`, ensuring Stage 1
+    weights from different repos (e.g. `camo_v1` vs `v2_mil`) never overwrite each other.
     Existing local paths are preserved when a download is skipped or fails.
     """
     try:
@@ -467,6 +507,8 @@ def download_weights_from_hf(
         )
 
     token = hf_token.strip() or os.environ.get("HF_TOKEN") or None
+    det_repo = repo_id.strip()
+    clf_repo = (classifier_repo_id or "").strip() or det_repo
     det_path = current_detector_path
     clf_path = current_classifier_path
     msgs: List[str] = []
@@ -474,18 +516,18 @@ def download_weights_from_hf(
     try:
         if detector_filename.strip():
             det_path = hf_hub_download(
-                repo_id=repo_id.strip(),
+                repo_id=det_repo,
                 filename=detector_filename.strip(),
                 token=token,
             )
-            msgs.append(f"Stage 1: `{det_path}`")
+            msgs.append(f"Stage 1 ({det_repo}): `{det_path}`")
         if classifier_filename.strip():
             clf_path = hf_hub_download(
-                repo_id=repo_id.strip(),
+                repo_id=clf_repo,
                 filename=classifier_filename.strip(),
                 token=token,
             )
-            msgs.append(f"Stage 2: `{clf_path}`")
+            msgs.append(f"Stage 2 ({clf_repo}): `{clf_path}`")
         if not msgs:
             return det_path, clf_path, "ไม่ได้ระบุชื่อไฟล์ weights ที่ต้องการดาวน์โหลด"
         return det_path, clf_path, "ดาวน์โหลดสำเร็จ:\n- " + "\n- ".join(msgs)
@@ -552,9 +594,14 @@ def build_demo(config_path: Path = DEFAULT_CONFIG_PATH) -> Any:
                     )
 
                 with gr.Accordion("3. Download Weights from Private HF Hub", open=False):
-                    hf_repo = gr.Textbox(label="HF Model Repo ID", value=DEFAULT_HF_REPO)
+                    hf_repo = gr.Textbox(
+                        label="Stage 1 HF Model Repo ID", value=DEFAULT_HF_REPO
+                    )
                     hf_det_file = gr.Textbox(
                         label="Stage 1 Filename in Repo", value=DEFAULT_HF_DETECTOR_FILE
+                    )
+                    hf_clf_repo = gr.Textbox(
+                        label="Stage 2 HF Model Repo ID", value=DEFAULT_HF_REPO
                     )
                     hf_clf_file = gr.Textbox(
                         label="Stage 2 Filename in Repo", value=DEFAULT_HF_CLASSIFIER_FILE
@@ -678,11 +725,14 @@ def build_demo(config_path: Path = DEFAULT_CONFIG_PATH) -> Any:
                 jsonl_file,
             ],
         )
+        def _on_preset_change(preset_name: str) -> Tuple[str, str, str]:
+            return switch_stage1_preset(preset_name, manager=manager)
+
         clear_vram_btn.click(fn=_on_clear_vram, inputs=[], outputs=[status_md])
         preset_radio.change(
-            fn=resolve_stage1_preset,
+            fn=_on_preset_change,
             inputs=[preset_radio],
-            outputs=[det_weights, hf_det_file],
+            outputs=[det_weights, hf_repo, hf_det_file],
         )
         hf_btn.click(
             fn=download_weights_from_hf,
@@ -693,6 +743,7 @@ def build_demo(config_path: Path = DEFAULT_CONFIG_PATH) -> Any:
                 hf_token,
                 det_weights,
                 clf_weights,
+                hf_clf_repo,
             ],
             outputs=[det_weights, clf_weights, hf_status],
         )

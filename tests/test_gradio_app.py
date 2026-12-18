@@ -4,21 +4,31 @@ import cv2
 import numpy as np
 import pytest
 
+from vehicle_detection.app import gradio_app as gradio_mod
 from vehicle_detection.app.gradio_app import (
+    CAMO_DETECTOR_WEIGHTS,
+    CAMO_DETECTOR_WEIGHTS_FALLBACK,
+    CAMO_HF_DETECTOR_FILE,
+    CAMO_HF_REPO,
     DEFAULT_CLASSIFIER_WEIGHTS,
     DEFAULT_DETECTOR_WEIGHTS,
     DEFAULT_HF_CLASSIFIER_FILE,
     DEFAULT_HF_DETECTOR_FILE,
+    DEFAULT_HF_REPO,
     EXPERIMENTAL_HF_DETECTOR_FILE,
+    PRESET_CAMO_V1,
     PRESET_HYBRID_DEFAULT,
     PRESET_V3_EXPERIMENTAL,
+    STAGE1_PRESETS,
     PipelineManager,
+    build_demo,
     build_pipeline_overrides,
     download_weights_from_hf,
     resolve_ffmpeg_executable,
     resolve_stage1_preset,
     run_inference_job,
     summarize_tracks_csv,
+    switch_stage1_preset,
 )
 
 
@@ -157,18 +167,124 @@ def test_download_weights_from_hf_preserves_existing_paths_when_nothing_requeste
     assert "ไม่ได้ระบุชื่อไฟล์" in status
 
 
-def test_hybrid_default_constants_and_stage1_presets():
+def test_hybrid_default_constants_and_stage1_presets(tmp_path: Path, monkeypatch):
+    assert list(STAGE1_PRESETS.keys())[0] == PRESET_HYBRID_DEFAULT
+    assert PRESET_CAMO_V1 in STAGE1_PRESETS
     assert DEFAULT_DETECTOR_WEIGHTS.as_posix().endswith(
         "obb/coarse_6cls_v2_mil/weights/best.pt"
     )
+    assert CAMO_DETECTOR_WEIGHTS.as_posix().endswith(
+        "obb/coarse_6cls_camo_v1/weights/best.pt"
+    )
+    assert CAMO_DETECTOR_WEIGHTS != DEFAULT_DETECTOR_WEIGHTS
+    assert CAMO_DETECTOR_WEIGHTS_FALLBACK != DEFAULT_DETECTOR_WEIGHTS
     assert DEFAULT_CLASSIFIER_WEIGHTS.as_posix().endswith(
         "classifier/species_convnext_tiny_v3.pt"
     )
+    assert DEFAULT_HF_REPO == "Pokzy/vehicle-detection-phase3-weights"
+    assert CAMO_HF_REPO == "Pokzy/vehicle-detection-camo-models"
     assert DEFAULT_HF_DETECTOR_FILE == "obb/coarse_6cls_v2_mil/best.pt"
+    assert CAMO_HF_DETECTOR_FILE == "obb/coarse_6cls_camo_v1/best.pt"
     assert DEFAULT_HF_CLASSIFIER_FILE == "classifier/species_convnext_tiny_v3.pt"
 
-    _, hf_default = resolve_stage1_preset(PRESET_HYBRID_DEFAULT)
-    _, hf_exp = resolve_stage1_preset(PRESET_V3_EXPERIMENTAL)
+    _, repo_default, hf_default = resolve_stage1_preset(PRESET_HYBRID_DEFAULT)
+    _, repo_exp, hf_exp = resolve_stage1_preset(PRESET_V3_EXPERIMENTAL)
+    _, repo_camo, hf_camo = resolve_stage1_preset(PRESET_CAMO_V1)
+    assert repo_default == DEFAULT_HF_REPO
     assert hf_default == DEFAULT_HF_DETECTOR_FILE
+    assert repo_exp == DEFAULT_HF_REPO
     assert hf_exp == EXPERIMENTAL_HF_DETECTOR_FILE
     assert hf_exp == "obb/coarse_6cls_v3/best.pt"
+    assert repo_camo == CAMO_HF_REPO
+    assert hf_camo == "obb/coarse_6cls_camo_v1/best.pt"
+
+    # Verify fallback local path resolution stays isolated from v2_mil
+    fake_primary = tmp_path / "missing" / "best.pt"
+    fake_fallback = tmp_path / "camo_work" / "coarse_6cls_camo_v1_final_best.pt"
+    fake_fallback.parent.mkdir(parents=True, exist_ok=True)
+    fake_fallback.write_bytes(b"camo")
+    monkeypatch.setitem(
+        STAGE1_PRESETS,
+        PRESET_CAMO_V1,
+        ((fake_primary, fake_fallback), CAMO_HF_REPO, CAMO_HF_DETECTOR_FILE),
+    )
+    resolved_local, resolved_repo, resolved_file = resolve_stage1_preset(PRESET_CAMO_V1)
+    assert resolved_local == str(fake_fallback)
+    assert resolved_repo == CAMO_HF_REPO
+    assert resolved_file == CAMO_HF_DETECTOR_FILE
+
+
+def test_download_weights_from_hf_handles_separate_stage1_and_stage2_repos(
+    tmp_path: Path, monkeypatch
+):
+    hf_hub = pytest.importorskip("huggingface_hub")
+    calls = []
+
+    def fake_hf_hub_download(*, repo_id: str, filename: str, token=None):
+        calls.append((repo_id, filename, token))
+        safe_repo = repo_id.replace("/", "__")
+        target = tmp_path / safe_repo / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"weights")
+        return str(target)
+
+    monkeypatch.setattr(hf_hub, "hf_hub_download", fake_hf_hub_download)
+
+    v2_det, v2_clf, _ = download_weights_from_hf(
+        repo_id=DEFAULT_HF_REPO,
+        detector_filename=DEFAULT_HF_DETECTOR_FILE,
+        classifier_filename=DEFAULT_HF_CLASSIFIER_FILE,
+        hf_token="tok",
+        classifier_repo_id=DEFAULT_HF_REPO,
+    )
+    camo_det, camo_clf, status = download_weights_from_hf(
+        repo_id=CAMO_HF_REPO,
+        detector_filename=CAMO_HF_DETECTOR_FILE,
+        classifier_filename=DEFAULT_HF_CLASSIFIER_FILE,
+        hf_token="tok",
+        classifier_repo_id=DEFAULT_HF_REPO,
+    )
+
+    assert calls[-2] == (CAMO_HF_REPO, CAMO_HF_DETECTOR_FILE, "tok")
+    assert calls[-1] == (DEFAULT_HF_REPO, DEFAULT_HF_CLASSIFIER_FILE, "tok")
+    # Camo Stage 1 cache path must never collide with or overwrite v2_mil Stage 1
+    assert camo_det != v2_det
+    assert Path(v2_det).exists() and Path(camo_det).exists()
+    assert camo_clf == v2_clf
+    assert CAMO_HF_REPO in status and DEFAULT_HF_REPO in status
+
+
+def test_switch_stage1_preset_unloads_cached_pipeline_and_clears_vram(monkeypatch):
+    vram_clears = []
+    monkeypatch.setattr(gradio_mod, "release_gpu_memory", lambda: vram_clears.append(True))
+
+    mgr = PipelineManager()
+    mgr._pipeline = object()  # simulate loaded GPU pipeline
+    mgr._cache_key = ("yolo_obb", "v2_mil.pt")
+
+    _, repo_camo, hf_camo = switch_stage1_preset(PRESET_CAMO_V1, manager=mgr)
+    assert mgr._pipeline is None
+    assert mgr._cache_key is None
+    assert len(vram_clears) == 1
+    assert repo_camo == CAMO_HF_REPO
+    assert hf_camo == CAMO_HF_DETECTOR_FILE
+
+
+def test_build_demo_preserves_hybrid_default_and_exposes_camo_preset():
+    pytest.importorskip("gradio")
+    demo = build_demo()
+    config = demo.get_config_file()
+    radios = [
+        comp["props"]
+        for comp in config.get("components", [])
+        if comp.get("type") == "radio"
+        and comp.get("props", {}).get("label") == "Stage 1 Preset"
+    ]
+    assert len(radios) == 1
+    preset_props = radios[0]
+    assert preset_props["value"] == PRESET_HYBRID_DEFAULT
+    raw_choices = preset_props["choices"]
+    choice_labels = [c[0] if isinstance(c, (list, tuple)) else c for c in raw_choices]
+    assert PRESET_HYBRID_DEFAULT in choice_labels
+    assert PRESET_V3_EXPERIMENTAL in choice_labels
+    assert PRESET_CAMO_V1 in choice_labels
